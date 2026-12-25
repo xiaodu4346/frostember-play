@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <base href="./v/31d9eb9f8bd6a477/">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0b1620">
+  <link rel="icon" href="data:,">
+  <title>寒烬</title>
+  <style>
+    :root { color-scheme:dark; background:#0b1620; color:#e9f3fa; font:16px system-ui,sans-serif }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent }
+    html, body { margin:0; height:100%; overflow:hidden; overscroll-behavior:none }
+    body {
+      display:flex; flex-direction:column; height:100dvh;
+      padding:env(safe-area-inset-top) env(safe-area-inset-right)
+              env(safe-area-inset-bottom) env(safe-area-inset-left);
+      background:radial-gradient(ellipse at 50% 36%,#243d4d,transparent 75%);
+      -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+    }
+    [hidden] { display:none !important }
+    main { position:relative; flex:1; min-height:0; overflow:hidden; touch-action:none }
+    canvas { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); outline:none; touch-action:none }
+    #splash { position:absolute; inset:0; display:grid; place-content:center; justify-items:center;
+      background:linear-gradient(#223d50,#0b1924); padding:16px; text-align:center }
+    h1 { font:600 40px serif; letter-spacing:.22em; margin:0 0 22px .22em }
+    p { margin:0 0 16px; color:#c1d9e5; line-height:1.6 }
+    progress { width:min(54vw,228px); height:6px; accent-color:#ffbc69 }
+    footer { position:absolute; bottom:12px; width:100%; font-size:.8rem }
+    footer a { display:inline-block; padding:10px; color:#aac2d2 }
+    button { font:inherit; font-weight:600; color:#20222a; background:#ffbf72;
+      border:none; border-radius:22px; min-height:42px; padding:8px 20px; cursor:pointer; touch-action:manipulation }
+    button:disabled { opacity:.8; cursor:wait }
+    #update { flex:none; align-self:center; margin:3px 0; font-size:14px }
+    #storage { flex:none; padding:6px; font-size:13px; color:#ffdfad; text-align:center }
+  </style>
+  
+</head>
+<body>
+  <button id="update" hidden aria-live="polite">有新版本 · 保存并更新</button>
+  <div id="storage" role="status" hidden>浏览器未启用本地存储，离开后进度可能丢失</div>
+  <main>
+    <canvas id="canvas" width="540" height="960" tabindex="0" aria-label="寒烬 · 雪地生存"></canvas>
+    <section id="splash" role="status">
+      <h1>寒烬</h1>
+      <p id="message">正在进入雪地…</p>
+      <progress id="progress" aria-label="加载进度"></progress>
+      <button id="retry" hidden>重新加载</button>
+      <footer><a href="GODOT.txt" target="_blank" rel="noopener">Godot 许可</a><a href="OFL.txt" target="_blank" rel="noopener">字体许可</a></footer>
+      <noscript>请启用 JavaScript 后重新打开。</noscript>
+    </section>
+  </main>
+  <script src="game.js"></script>
+  <script>
+  (() => {
+    "use strict";
+    const config = {"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"game","experimentalVK":false,"fileSizes":{"game.pck":9764736,"game.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+    const canvas = document.getElementById("canvas");
+    const stage = canvas.parentElement;
+    const splash = document.getElementById("splash");
+    const message = document.getElementById("message");
+    const progress = document.getElementById("progress");
+    const retry = document.getElementById("retry");
+    const update = document.getElementById("update");
+    // Static hosts supply a relative <base>. LAN preview opens v/<id>/index.html directly.
+    // Resolve the directory first so index.html, query strings and fragments are ignored.
+    const assets = new URL("./", document.baseURI);
+    const current = /\/v\/([a-f0-9]{16})\/$/.exec(assets.pathname)?.[1];
+    const site = new URL("../../", assets);
+    // The static build passes the engine through this loader to stream it from a compressed file.
+    window.frostWasm = async () => {
+      const response = await fetch("engine.bin");
+      if (!response.ok || !response.body) throw Error("Engine download failed");
+      return new Response(response.body.pipeThrough(new DecompressionStream("gzip")), {
+        headers: { "Content-Type": "application/wasm" }
+      });
+    };
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    let ready = false, busy = false, polling = false, failed = false;
+
+    // Keep the full game and all touch targets inside the safe area, including during updates.
+    function fit() {
+      const scale = Math.min(stage.clientWidth / 540, stage.clientHeight / 960);
+      canvas.style.width = (540 * scale) + "px";
+      canvas.style.height = (960 * scale) + "px";
+    }
+    fit();
+    if (window.ResizeObserver) new ResizeObserver(fit).observe(stage);
+    window.addEventListener("resize", fit);
+    canvas.addEventListener("contextmenu", event => event.preventDefault());
+    retry.onclick = () => location.reload();
+
+    function problem(text) {
+      failed = true;
+      splash.hidden = retry.hidden = false;
+      progress.hidden = true;
+      update.hidden = true;
+      message.textContent = text;
+    }
+
+    async function getVersion() {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6500);
+      try {
+        const manifest = new URL("version.json", site);
+        manifest.searchParams.set("t", Date.now());
+        const response = await fetch(manifest, { cache:"no-store", signal:controller.signal });
+        if (!response.ok) throw Error();
+        const { version } = await response.json();
+        if (typeof version !== "string" || !/^[a-f0-9]{16}$/.test(version)) throw Error();
+        return version;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function poll() {
+      if (!current || !ready || failed || busy || polling || document.hidden) return;
+      polling = true;
+      try {
+        const latest = await getVersion();
+        if (!busy && !failed) {
+          update.hidden = latest === current;
+          fit();
+        }
+      } catch {
+        // Keep playing the loaded version during an outage.
+      } finally {
+        polling = false;
+      }
+    }
+
+    // Godot 4.6 mounts IDBFS at /userfs. force_fs_sync() queues a flush, it does not
+    // return a completion event. Verify the committed bytes without writing to IDBFS.
+    function readFile(path) {
+      return new Promise((resolve, reject) => {
+        const open = indexedDB.open("/userfs");
+        open.onupgradeneeded = () => open.transaction.abort();
+        open.onerror = open.onblocked = reject;
+        open.onsuccess = () => {
+          const db = open.result;
+          try {
+            const tx = db.transaction("FILE_DATA", "readonly");
+            const file = tx.objectStore("FILE_DATA").get(path);
+            tx.onabort = tx.onerror = reject;
+            tx.oncomplete = () => resolve(file.result?.contents);
+          } catch (error) {
+            reject(error);
+          } finally {
+            db.close();
+          }
+        };
+      });
+    }
+
+    async function verify(path, content) {
+      const deadline = Date.now() + 8000;
+      const decoder = new TextDecoder();
+      do {
+        const bytes = await readFile(path);
+        if (bytes && decoder.decode(bytes) === content) return;
+        await wait(120);
+      } while (Date.now() < deadline);
+      throw Error();
+    }
+
+    // The Godot callback reports the exact JSON text just written, never sent over the LAN.
+    let saved = null;
+    window.frostSaved = (path, content, error) => { saved = { path, content, error }; };
+    update.onclick = async () => {
+      if (busy || failed) return;
+      busy = update.disabled = true;
+      update.textContent = "正在保存…";
+      let failure = "未确认保存，点此重试";
+      try {
+        saved = null;
+        window.frostCommand("save");
+        if (saved?.error) failure = saved.error;
+        if (!saved?.path || !saved.content || saved.error) throw Error();
+        await Promise.race([verify(saved.path, saved.content), wait(9000).then(() => { throw Error(); })]);
+        failure = "进度已保存，连接失败 · 重试";
+        update.textContent = "正在连接新版…";
+        const latest = await getVersion();
+        if (latest === current || document.hidden || failed) {
+          failure = "进度已保存，暂未更新";
+          throw Error();
+        }
+        const entry = new URL(site);
+        entry.searchParams.set("v", latest);
+        location.replace(entry.href);
+      } catch {
+        update.textContent = failure;
+        busy = update.disabled = false;
+        window.frostCommand?.("unlock");
+        canvas.focus({ preventScroll:true });
+      } finally {
+        saved = null;
+      }
+    };
+
+    function background() { if (ready && !failed) window.frostCommand?.("pause"); }
+    document.addEventListener("visibilitychange", () => document.hidden ? background() : poll());
+    window.addEventListener("pagehide", background);
+    window.addEventListener("pageshow", poll);
+    window.addEventListener("focus", poll);
+    canvas.addEventListener("webglcontextlost", () => {
+      background();
+      problem("图形连接已中断，请重新加载。");
+    });
+
+    async function launch() {
+      if (typeof Engine !== "function") return problem("未加载游戏引擎，请检查网络。");
+      if (!Engine.isWebGLAvailable(2)) return problem("需要 WebGL 2，请使用支持硬件加速的浏览器。");
+      if (!window.WebAssembly) return problem("浏览器缺少 WebAssembly 支持，请升级后重试。");
+      if (!window.DecompressionStream) return problem("请更新浏览器后重试。");
+      const timer = setTimeout(() => problem("加载时间过长，请检查网络后重试。"), 120000);
+      try {
+        const engine = new Engine(config);
+        await engine.startGame({
+          canvas, canvasResizePolicy:0, serviceWorker:"",
+          onProgress(done, total) {
+            if (!total || failed) return;
+            progress.max = total;
+            progress.value = done;
+            if (done >= total) message.textContent = "正在准备营地…";
+          },
+          onExit() { problem("游戏已停止。"); }
+        });
+        for (let i = 0; i < 150 && !window.frostCommand && !failed; i++) await wait(100);
+        if (failed) return;
+        if (!window.frostCommand) return problem("未能进入游戏，请重新加载。");
+        ready = true;
+        splash.hidden = true;
+        document.getElementById("storage").hidden = !!window.frostPersistent;
+        fit();
+        if (document.hidden) background();
+        poll();
+        setInterval(poll, 5000);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    launch().catch(error => {
+      console.error(error);
+      problem("加载失败，请检查网络并重试。");
+    });
+  })();
+  </script>
+</body>
+</html>
+
