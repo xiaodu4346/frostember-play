@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <base href="./v/e9a22dcd2a1ac74b/">
+  <base href="./v/4890542066edd4f1/">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0b1620">
@@ -53,11 +53,12 @@
       <noscript>请启用 JavaScript 后重新打开。</noscript>
     </section>
   </main>
-  <script src="game.js"></script>
-  <script>
+  <script data-loader="game.js">
   (() => {
     "use strict";
-    const config = {"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"game","experimentalVK":false,"fileSizes":{"game.pck":9764736,"game.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+    const config = {"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"game","experimentalVK":false,"fileSizes":{"game.pck":4312656,"game.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+    const packed = {"size": 9436629, "sha": "d5184ab07b098e03151bca769c099a8d489d0f5e90e931864774b1eb1c10acf2"};
+    const loader = document.currentScript.dataset.loader;
     const canvas = document.getElementById("canvas");
     const stage = canvas.parentElement;
     const splash = document.getElementById("splash");
@@ -70,16 +71,175 @@
     const assets = new URL("./", document.baseURI);
     const current = /\/v\/([a-f0-9]{16})\/$/.exec(assets.pathname)?.[1];
     const site = new URL("../../", assets);
-    // The static build passes the engine through this loader to stream it from a compressed file.
-    window.frostWasm = async () => {
-      const response = await fetch("engine.bin");
-      if (!response.ok || !response.body) throw Error("Engine download failed");
-      return new Response(response.body.pipeThrough(new DecompressionStream("gzip")), {
-        headers: { "Content-Type": "application/wasm" }
-      });
-    };
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     let ready = false, busy = false, polling = false, failed = false;
+    let phase = "启动脚本", idle;
+
+    // Slow phones can take several minutes. A hint must never block a late successful start.
+    function status(text) {
+      if (failed || ready) return;
+      clearTimeout(idle);
+      message.textContent = text;
+      retry.hidden = true;
+      idle = setTimeout(() => {
+        retry.hidden = false;
+        message.textContent = phase + "较慢，可以等待或重试";
+      }, 20000);
+    }
+
+    function refresh(version) {
+      const entry = new URL(site);
+      if (version) entry.searchParams.set("v", version);
+      entry.searchParams.set("retry", Date.now());
+      location.replace(entry.href);
+    }
+
+    async function startError(error) {
+      if (failed || ready) return;
+      console.error(error);
+      if (/requires (Safari|Chrome|Firefox)/i.test(String(error))) {
+        return problem("浏览器版本过低，请用新版 Chrome 或 Safari");
+      }
+      problem(phase + "失败，请换网络或用系统浏览器重试");
+      // A cached index can outlive the previous release directory. Recover once on boot.
+      if (window.frostCommand || new URL(location.href).searchParams.has("retry")) return;
+      try {
+        const latest = await getVersion();
+        if (current && current !== latest && !window.frostCommand) refresh(latest);
+      } catch { /* leave the manual retry accessible */ }
+    }
+
+    function loadScript() {
+      return new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.onload = resolve;
+        script.onerror = () => reject(Error("game.js unavailable"));
+        script.src = new URL(loader, assets).href;
+        document.head.appendChild(script);
+      });
+    }
+
+    // Report wire-size progress for the two game files, before decompressing the engine.
+    const sizes = { "engine.bin": packed.size, "game.pck": config.fileSizes["game.pck"] };
+    const loaded = { "engine.bin": 0, "game.pck": 0 };
+    function advance(name, size) {
+      loaded[name] = size;
+      const total = sizes["engine.bin"] + sizes["game.pck"];
+      const count = loaded["engine.bin"] + loaded["game.pck"];
+      progress.max = total;
+      progress.value = count;
+      status("加载中 " + Math.floor(count * 100 / total) + "%");
+    }
+
+    async function validEngine(data) {
+      if (data.length !== packed.size || data[0] !== 31 || data[1] !== 139) return false;
+      if (!window.crypto || !window.crypto.subtle) return true;
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+      return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") === packed.sha;
+    }
+
+    async function download(name) {
+      const url = new URL(name, assets);
+      const engineFile = name === "engine.bin";
+      const bytes = new Uint8Array(sizes[name]);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const controller = new AbortController();
+        let timer;
+        function reset() {
+          clearTimeout(timer);
+          timer = setTimeout(() => controller.abort(), 45000);
+        }
+        try {
+          if (attempt) {
+            status("正在重连…");
+            await wait(800 * attempt);
+            url.searchParams.set("retry", Date.now());
+          }
+          reset();
+          const response = await fetch(url, {signal:controller.signal});
+          if (!response.ok) throw Error(name + " HTTP " + response.status);
+          let offset = 0;
+          if (response.body && response.body.getReader) {
+            const reader = response.body.getReader();
+            for (;;) {
+              const chunk = await reader.read();
+              if (chunk.done) break;
+              bytes.set(chunk.value, offset);
+              offset += chunk.value.length;
+              advance(name, offset);
+              reset();
+            }
+          } else {
+            const body = new Uint8Array(await response.arrayBuffer());
+            bytes.set(body);
+            offset = body.length;
+          }
+          if (offset !== bytes.length) throw Error(name + " truncated");
+          if (engineFile ? !await validEngine(bytes) : String.fromCharCode(...bytes.subarray(0, 4)) !== "GDPC") {
+            throw Error(name + " invalid");
+          }
+          advance(name, offset);
+          return bytes;
+        } catch (error) {
+          controller.abort();
+          if (attempt === 2) {
+            phase = engineFile ? "引擎下载" : "地图下载";
+            throw error;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+
+    async function getEngine() {
+      // Keep one verified copy across releases. Blocking site storage must not prevent play.
+      const key = new URL("engine.bin", site).href;
+      let cache;
+      try {
+        cache = await caches.open("frostember-engine-v1");
+        const stored = await cache.match(key);
+        if (stored) {
+          const data = new Uint8Array(await stored.arrayBuffer());
+          if (await validEngine(data)) {
+            advance("engine.bin", data.length);
+            return data;
+          }
+        }
+      } catch { /* The ordinary network path also works without Cache Storage. */ }
+      const data = await download("engine.bin");
+      if (cache) cache.put(key, new Response(data)).catch(() => {});
+      return data;
+    }
+
+    async function prepareFiles() {
+      phase = "资源下载";
+      advance("game.pck", 0);
+      let [compressed, pack] = await Promise.all([getEngine(), download("game.pck")]);
+      phase = "引擎解压";
+      status("正在准备营地…");
+      window.frostAsset = async file => {
+        if (file === "game.pck") {
+          const result = new Response(pack);
+          pack = null;
+          return result;
+        }
+        if (file !== "game.wasm") return fetch(file);
+        let body;
+        if (typeof DecompressionStream === "function") {
+          try {
+            body = new Response(compressed).body.pipeThrough(new DecompressionStream("gzip"));
+          } catch { /* Some Android WebViews expose a partially implemented API. */ }
+        }
+        if (!body) {
+          const out = new Uint8Array(config.fileSizes[file]);
+          body = window.fflate.gunzipSync(compressed, {out});
+        }
+        compressed = null;
+        phase = "引擎启动";
+        return new Response(body, {headers:{"Content-Type":"application/wasm"}});
+      };
+    }
 
     // Keep the full game and all touch targets inside the safe area, including during updates.
     function fit() {
@@ -91,9 +251,10 @@
     if (window.ResizeObserver) new ResizeObserver(fit).observe(stage);
     window.addEventListener("resize", fit);
     canvas.addEventListener("contextmenu", event => event.preventDefault());
-    retry.onclick = () => location.reload();
+    retry.onclick = () => refresh();
 
     function problem(text) {
+      clearTimeout(idle);
       failed = true;
       splash.hidden = retry.hidden = false;
       progress.hidden = true;
@@ -212,41 +373,33 @@
     });
 
     async function launch() {
-      if (typeof Engine !== "function") return problem("未加载游戏引擎，请检查网络。");
+      status("正在连接…");
+      await loadScript();
+      if (typeof Engine !== "function") return problem("请用新版 Chrome 或 Safari 打开");
       if (!Engine.isWebGLAvailable(2)) return problem("需要 WebGL 2，请使用支持硬件加速的浏览器。");
       if (!window.WebAssembly) return problem("浏览器缺少 WebAssembly 支持，请升级后重试。");
-      if (!window.DecompressionStream) return problem("请更新浏览器后重试。");
-      const timer = setTimeout(() => problem("加载时间过长，请检查网络后重试。"), 120000);
-      try {
-        const engine = new Engine(config);
-        await engine.startGame({
-          canvas, canvasResizePolicy:0, serviceWorker:"",
-          onProgress(done, total) {
-            if (!total || failed) return;
-            progress.max = total;
-            progress.value = done;
-            if (done >= total) message.textContent = "正在准备营地…";
-          },
-          onExit() { problem("游戏已停止。"); }
-        });
-        for (let i = 0; i < 150 && !window.frostCommand && !failed; i++) await wait(100);
-        if (failed) return;
-        if (!window.frostCommand) return problem("未能进入游戏，请重新加载。");
-        ready = true;
-        splash.hidden = true;
-        document.getElementById("storage").hidden = !!window.frostPersistent;
-        fit();
-        if (document.hidden) background();
-        poll();
-        setInterval(poll, 5000);
-      } finally {
-        clearTimeout(timer);
-      }
+      await prepareFiles();
+      const engine = new Engine(config);
+      await engine.startGame({
+        canvas, canvasResizePolicy:0, serviceWorker:"",
+        onExit() { problem("游戏已停止。"); }
+      });
+      phase = "营地初始化";
+      while (!window.frostCommand && !failed) await wait(100);
+      if (failed) return;
+      clearTimeout(idle);
+      ready = true;
+      splash.hidden = true;
+      document.getElementById("storage").hidden = !!window.frostPersistent;
+      fit();
+      if (document.hidden) background();
+      poll();
+      setInterval(poll, 5000);
     }
-    launch().catch(error => {
-      console.error(error);
-      problem("加载失败，请检查网络并重试。");
+    window.addEventListener("unhandledrejection", event => {
+      if (!ready && !failed) startError(event.reason);
     });
+    launch().catch(startError);
   })();
   </script>
 </body>
