@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <base href="./v/f64b0d9ba0057dc6/">
+  <base href="./v/83aa0a0903fbb06f/">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0b1620">
@@ -57,7 +57,7 @@
   <script data-loader="game.js">
   (() => {
     "use strict";
-    const config = {"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"game","experimentalVK":false,"fileSizes":{"game.pck":3114932,"game.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+    const config = {"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"game","experimentalVK":false,"fileSizes":{"game.pck":4528316,"game.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
     const packed = {"size": 9436629, "sha": "d5184ab07b098e03151bca769c099a8d489d0f5e90e931864774b1eb1c10acf2"};
     const loader = document.currentScript.dataset.loader;
     const canvas = document.getElementById("canvas");
@@ -340,7 +340,9 @@
 
     // The Godot callback reports the exact JSON text just written, never sent over the LAN.
     let saved = null;
-    window.frostSaved = (path, content, error, menu = false) => { saved = { path, content, error, menu }; };
+    window.frostSaved = (path, content, error, menu = false, others = "{}") => {
+      saved = { path, content, error, menu, others };
+    };
     update.onclick = async () => {
       if (busy || failed) return;
       busy = update.disabled = true;
@@ -352,7 +354,12 @@
         if (saved?.error) failure = saved.error;
         if (!saved?.menu) {
           if (!saved?.path || !saved.content || saved.error) throw Error();
-          await Promise.race([verify(saved.path, saved.content), wait(9000).then(() => { throw Error(); })]);
+          const pending = [[saved.path, saved.content], ...Object.entries(JSON.parse(saved.others))];
+          if (pending.some(([path, text]) => !path || !text)) throw Error();
+          await Promise.race([
+            Promise.all(pending.map(([path, text]) => verify(path, text))),
+            wait(9000).then(() => { throw Error(); })
+          ]);
         }
         failure = "进度已保存，连接失败 · 重试";
         update.textContent = "正在连接新版…";
