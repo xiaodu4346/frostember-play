@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <base href="./v/4890542066edd4f1/">
+  <base href="./v/f64b0d9ba0057dc6/">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0b1620">
@@ -23,7 +23,8 @@
     }
     [hidden] { display:none !important }
     main { position:relative; flex:1; min-height:0; overflow:hidden; touch-action:none }
-    canvas { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); outline:none; touch-action:none }
+    main { background:radial-gradient(ellipse at 50% 48%,#244254 0%,#132b3d 50%,#091521 100%) }
+    canvas { box-shadow:0 0 70px #020b16aa; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); outline:none; touch-action:none }
     #splash { position:absolute; inset:0; display:grid; place-content:center; justify-items:center;
       background:linear-gradient(#223d50,#0b1924); padding:16px; text-align:center }
     h1 { font:600 40px serif; letter-spacing:.22em; margin:0 0 22px .22em }
@@ -56,7 +57,7 @@
   <script data-loader="game.js">
   (() => {
     "use strict";
-    const config = {"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"game","experimentalVK":false,"fileSizes":{"game.pck":4312656,"game.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+    const config = {"args":[],"canvasResizePolicy":0,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"game","experimentalVK":false,"fileSizes":{"game.pck":3114932,"game.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
     const packed = {"size": 9436629, "sha": "d5184ab07b098e03151bca769c099a8d489d0f5e90e931864774b1eb1c10acf2"};
     const loader = document.currentScript.dataset.loader;
     const canvas = document.getElementById("canvas");
@@ -243,9 +244,11 @@
 
     // Keep the full game and all touch targets inside the safe area, including during updates.
     function fit() {
-      const scale = Math.min(stage.clientWidth / 540, stage.clientHeight / 960);
+      const height = Math.min(1320, Math.max(960, Math.round(540 * stage.clientHeight / Math.max(1, stage.clientWidth))));
+      if (canvas.height !== height) canvas.height = height;
+      const scale = Math.min(stage.clientWidth / 540, stage.clientHeight / height);
       canvas.style.width = (540 * scale) + "px";
-      canvas.style.height = (960 * scale) + "px";
+      canvas.style.height = (height * scale) + "px";
     }
     fit();
     if (window.ResizeObserver) new ResizeObserver(fit).observe(stage);
@@ -319,10 +322,17 @@
 
     async function verify(path, content) {
       const deadline = Date.now() + 8000;
+      let retrySync = Date.now() + 1000;
       const decoder = new TextDecoder();
       do {
         const bytes = await readFile(path);
         if (bytes && decoder.decode(bytes) === content) return;
+        // A preceding autosave may still be syncing. Retry the flush of the
+        // same file without generating a new timestamp or rotating backups.
+        if (Date.now() >= retrySync && Date.now() < deadline) {
+          window.frostCommand("flush");
+          retrySync = Date.now() + 2000;
+        }
         await wait(120);
       } while (Date.now() < deadline);
       throw Error();
@@ -330,7 +340,7 @@
 
     // The Godot callback reports the exact JSON text just written, never sent over the LAN.
     let saved = null;
-    window.frostSaved = (path, content, error) => { saved = { path, content, error }; };
+    window.frostSaved = (path, content, error, menu = false) => { saved = { path, content, error, menu }; };
     update.onclick = async () => {
       if (busy || failed) return;
       busy = update.disabled = true;
@@ -340,8 +350,10 @@
         saved = null;
         window.frostCommand("save");
         if (saved?.error) failure = saved.error;
-        if (!saved?.path || !saved.content || saved.error) throw Error();
-        await Promise.race([verify(saved.path, saved.content), wait(9000).then(() => { throw Error(); })]);
+        if (!saved?.menu) {
+          if (!saved?.path || !saved.content || saved.error) throw Error();
+          await Promise.race([verify(saved.path, saved.content), wait(9000).then(() => { throw Error(); })]);
+        }
         failure = "进度已保存，连接失败 · 重试";
         update.textContent = "正在连接新版…";
         const latest = await getVersion();
